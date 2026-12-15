@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Điểm danh SWNMS-4</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root{--bg:#0f172a;--card:#1e293b;--text:#f1f5f9;--muted:#94a3b8;--ok:#16a34a;--warn:#d97706;--bad:#dc2626;--accent:#3b82f6}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+  header{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:var(--card)}
+  header h1{font-size:18px;margin:0}
+  button{font:inherit;border:0;border-radius:10px;padding:10px 14px;background:var(--accent);color:#fff;cursor:pointer}
+  button.ghost{background:transparent;border:1px solid #475569;color:var(--text)}
+  main{max-width:560px;margin:0 auto;padding:16px;display:grid;gap:14px}
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .stat{background:var(--card);border-radius:12px;padding:12px;text-align:center}
+  .stat b{display:block;font-size:28px}
+  .stat span{color:var(--muted);font-size:13px}
+  #reader{background:#000;border-radius:14px;overflow:hidden;min-height:260px}
+  #reader.mirror video{transform:scaleX(-1)}
+  .tools{display:grid;grid-template-columns:1fr auto auto;gap:8px}
+  select{font:inherit;width:100%;padding:10px 12px;border-radius:10px;border:1px solid #475569;background:var(--card);color:var(--text)}
+  #result{border-radius:14px;padding:18px;text-align:center;background:var(--card);min-height:110px;display:flex;flex-direction:column;justify-content:center}
+  #result.ok{background:var(--ok)} #result.duplicate{background:var(--warn)} #result.bad{background:var(--bad)}
+  #result .big{font-size:22px;font-weight:700}
+  #result .sub{opacity:.9;margin-top:4px}
+  .row{display:flex;gap:8px}
+  input{font:inherit;width:100%;padding:10px 12px;border-radius:10px;border:1px solid #475569;background:var(--card);color:var(--text)}
+  .panel{background:var(--card);border-radius:14px;padding:14px;display:grid;gap:10px}
+  .panel label{font-size:13px;color:var(--muted)}
+  ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+  li{background:var(--card);border-radius:10px;padding:8px 12px;display:flex;justify-content:space-between;font-size:14px}
+  li small{color:var(--muted)}
+  .hidden{display:none}
+  h2{font-size:14px;color:var(--muted);margin:6px 0 0;font-weight:600}
+</style>
+</head>
+<body>
+<header>
+  <h1>Điểm danh SWNMS-4</h1>
+  <button class="ghost" id="btnSettings">Cài đặt</button>
+</header>
+
+<main>
+  <section class="panel hidden" id="settings">
+    <label>Địa chỉ API (URL Web App của Apps Script)</label>
+    <input id="apiUrl" placeholder="https://script.google.com/macros/s/.../exec">
+    <label>Mật khẩu ban tổ chức</label>
+    <input id="apiKey" type="password">
+    <button id="btnSave">Lưu & bắt đầu quét</button>
+  </section>
+
+  <section class="stats">
+    <div class="stat"><b id="sChecked">–</b><span>Đã điểm danh</span></div>
+    <div class="stat"><b id="sReg">–</b><span>Đã đăng ký</span></div>
+  </section>
+
+  <div id="reader"></div>
+
+  <div class="tools">
+    <select id="camSel" title="Chọn camera"></select>
+    <button class="ghost" id="btnMirror" title="Lật ngang hình">Lật hình</button>
+    <button class="ghost" id="btnTorch" title="Bật đèn flash">Đèn</button>
+  </div>
+
+  <div id="result"><div class="big">Sẵn sàng quét</div><div class="sub">Đưa mã QR vào khung hình</div></div>
+
+  <div class="row">
+    <input id="manual" placeholder="Nhập mã thủ công, ví dụ SW4-ABC123">
+    <button id="btnManual">Gửi</button>
+  </div>
+
+  <h2>Vừa điểm danh</h2>
+  <ul id="recent"></ul>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get: k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }
+};
+let scanner, busy = false, lastCode = '', lastAt = 0;
+const recent = [];
+
+$('apiUrl').value = store.get('swnms_api');
+$('apiKey').value = store.get('swnms_key');
+if (!store.get('swnms_api')) $('settings').classList.remove('hidden');
+
+$('btnSettings').onclick = () => $('settings').classList.toggle('hidden');
+$('btnSave').onclick = () => {
+  store.set('swnms_api', $('apiUrl').value.trim());
+  store.set('swnms_key', $('apiKey').value);
+  $('settings').classList.add('hidden');
+  refreshStats();
+  startScanner();
+};
+$('btnManual').onclick = () => { const v = $('manual').value.trim(); if (v) { handle(v); $('manual').value = ''; } };
+$('manual').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnManual').click(); });
+
+function beep(freq, ms) {
+  try {
+    const c = new (window.AudioContext || window.webkitAudioContext)();
+    const o = c.createOscillator(); o.frequency.value = freq; o.connect(c.destination);
+    o.start(); setTimeout(() => { o.stop(); c.close(); }, ms);
+  } catch {}
+}
+
+function show(cls, big, sub) {
+  const r = $('result');
+  r.className = cls;
+  r.innerHTML = '';
+  const b = document.createElement('div'); b.className = 'big'; b.textContent = big;
+  const s = document.createElement('div'); s.className = 'sub'; s.textContent = sub || '';
+  r.append(b, s);
+}
+
+async function call(params) {
+  const url = store.get('swnms_api');
+  if (!url) { $('settings').classList.remove('hidden'); throw new Error('Chưa cài địa chỉ API'); }
+  const q = new URLSearchParams({ ...params, key: store.get('swnms_key') });
+  const res = await fetch(url + (url.includes('?') ? '&' : '?') + q.toString());
+  return res.json();
+}
+
+// QR có thể chứa cả đoạn văn (họ tên, đơn vị…) -> chỉ lấy phần mã SW4-xxxx
+function extractId(text) {
+  const t = String(text).toUpperCase();
+  const m = t.match(/SW4-[A-Z0-9]+/);
+  return m ? m[0] : t.trim();
+}
+
+async function handle(code) {
+  code = extractId(code);
+  const now = Date.now();
+  if (busy || (code === lastCode && now - lastAt < 4000)) return;
+  busy = true; lastCode = code; lastAt = now;
+  show('', 'Đang kiểm tra…', code);
+  try {
+    const d = await call({ id: code });
+    if (d.status === 'ok') {
+      beep(880, 150);
+      show('ok', '✓ ' + d.name, [d.org, d.time].filter(Boolean).join(' · '));
+      recent.unshift({ name: d.name, time: d.time });
+      renderRecent(); refreshStats();
+    } else if (d.status === 'duplicate') {
+      beep(300, 400);
+      show('duplicate', '! Đã điểm danh trước đó', d.name + ' · lúc ' + d.time);
+    } else {
+      beep(200, 500);
+      show('bad', '✕ ' + (d.message || 'Không hợp lệ'), code);
+    }
+  } catch (err) {
+    beep(200, 500);
+    show('bad', '✕ Lỗi kết nối', err.message);
+  } finally {
+    busy = false;
+  }
+}
+
+function renderRecent() {
+  const ul = $('recent'); ul.innerHTML = '';
+  recent.slice(0, 8).forEach(r => {
+    const li = document.createElement('li');
+    const a = document.createElement('span'); a.textContent = r.name;
+    const b = document.createElement('small'); b.textContent = r.time;
+    li.append(a, b); ul.append(li);
+  });
+}
+
+async function refreshStats() {
+  try {
+    const d = await call({ action: 'stats' });
+    if (d.status === 'stats') { $('sChecked').textContent = d.checkedIn; $('sReg').textContent = d.registered; }
+    else if (d.status === 'unauthorized') show('bad', 'Sai mật khẩu', 'Kiểm tra lại trong Cài đặt');
+  } catch {}
+}
+
+let camId = store.get('swnms_cam');
+let torchOn = false;
+
+function setMirror(on) {
+  $('reader').classList.toggle('mirror', on);
+  store.set('swnms_mirror', on ? '1' : '0');
+}
+
+async function loadCameras() {
+  try {
+    const cams = await Html5Qrcode.getCameras();
+    const sel = $('camSel'); sel.innerHTML = '';
+    cams.forEach((c, i) => {
+      const o = document.createElement('option');
+      o.value = c.id; o.textContent = c.label || ('Camera ' + (i + 1));
+      sel.append(o);
+    });
+    const saved = cams.find(c => c.id === camId);
+    const back = cams.find(c => /back|rear|environment|sau|0, facing back/i.test(c.label));
+    sel.value = (saved || back || cams[cams.length - 1] || {}).id || '';
+    camId = sel.value;
+    // Mặc định: lật hình với camera trước/webcam, không lật với camera sau
+    const m = store.get('swnms_mirror');
+    setMirror(m ? m === '1' : !(back && camId === back.id));
+  } catch {}
+}
+
+$('camSel').onchange = () => { camId = $('camSel').value; store.set('swnms_cam', camId); startScanner(); };
+$('btnMirror').onclick = () => setMirror(!$('reader').classList.contains('mirror'));
+$('btnTorch').onclick = async () => {
+  try {
+    const t = scanner.getRunningTrackCameraCapabilities().torchFeature();
+    if (!t.isSupported()) { show('bad', 'Camera này không có đèn flash', ''); return; }
+    torchOn = !torchOn; await t.apply(torchOn);
+  } catch { show('bad', 'Không bật được đèn', ''); }
+};
+
+async function startScanner() {
+  try {
+    if (scanner) { try { await scanner.stop(); } catch {} try { scanner.clear(); } catch {} }
+    if (!$('camSel').options.length) await loadCameras();
+    scanner = new Html5Qrcode('reader', {
+      formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],   // chỉ tìm QR -> nhanh và chính xác hơn
+      useBarCodeDetectorIfSupported: true,                       // dùng bộ giải mã của trình duyệt nếu có
+      verbose: false
+    });
+    const video = camId
+      ? { deviceId: { exact: camId } }
+      : { facingMode: 'environment' };
+    await scanner.start(
+      camId ? { deviceId: { exact: camId } } : { facingMode: 'environment' },
+      {
+        fps: 20,
+        aspectRatio: 1.333,
+        // vùng quét lớn (80% khung hình) để dễ bắt mã hơn
+        qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.8); return { width: s, height: s }; },
+        disableFlip: false,   // vẫn đọc được mã bị lật gương
+        videoConstraints: Object.assign({}, video, {
+          width: { ideal: 1920 }, height: { ideal: 1080 },
+          advanced: [{ focusMode: 'continuous' }]
+        })
+      },
+      text => handle(text),
+      () => {}
+    );
+  } catch (err) {
+    show('bad', 'Không mở được camera', 'Cần HTTPS và cấp quyền camera. Có thể nhập mã thủ công bên dưới.');
+  }
+}
+
+if (store.get('swnms_api')) { refreshStats(); startScanner(); }
+setInterval(() => { if (store.get('swnms_api')) refreshStats(); }, 30000);
+</script>
+</body>
+</html>
